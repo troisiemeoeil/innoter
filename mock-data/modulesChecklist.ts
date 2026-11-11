@@ -276,7 +276,7 @@ const addDays = (isoDate: string, days: number): string => {
 
 type TeamStatus = typeof teams[number]['properties']['status'];
 
-const deriveStatus = (teamStatus: TeamStatus, index: number, total: number): ChecklistTaskStatus => {
+export const deriveStatus = (teamStatus: TeamStatus, index: number, total: number): ChecklistTaskStatus => {
    switch (teamStatus) {
       case 'delivered':
          return 'completed';

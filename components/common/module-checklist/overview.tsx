@@ -1,5 +1,5 @@
 "use client"
-import { useMemo, useState } from "react";
+import { Fragment, useState } from "react";
 import {
   Table,
   TableBody,
@@ -21,78 +21,11 @@ import {
   LucideIcon,
   CirclePlus,
 } from "lucide-react";
-import {users} from '@/mock-data/users'
-import {teams} from "@/mock-data/teams"
-import {installationChecklists, moduleTaskTemplates} from "@/mock-data/modulesChecklist"
-/* ------------------------------------------------------------------ */
-/*  Types                                                              */
-/* ------------------------------------------------------------------ */
-
-type JobTitle =
-  | "Crane Operator"
-  | "Transporter"
-  | "Quality Assurance Inspector"
-  | "Module Manufacturer"
-  | "Site Manager"
-  | "Safety Officer"
-  | "Electrician"
-  | "Welder"
-  | "Surveyor"
-  | "Project Engineer";
-
-type UserStatus = "online" | "offline" | "away";
-
-type ModuleStatus =
-  | "ready_for_transportation"
-  | "on_route"
-  | "delayed"
-  | "offloaded"
-  | "delivered";
-
-type TaskStatus = "pending" | "in_progress" | "completed" | "blocked";
-
-interface UserRecord {
-  id: string;
-  name: string;
-  jobTitle: JobTitle;
-  status: UserStatus;
-}
-
-interface TeamProperties {
-  city: string;
-  state: string;
-  supplier: string;
-  scheduledDate: string;
-  departureLocation: string;
-  status: ModuleStatus;
-  carbonFootprint: number;
-  transporter: string;
-}
-
-interface TeamRecord {
-  id: string;
-  name: string;
-  icon: string;
-  properties: TeamProperties;
-}
-
-interface TaskTemplate {
-  description: string;
-  jobTitle: JobTitle;
-}
-
-interface ChecklistTask {
-  id: string;
-  description: string;
-  assignedTo: UserRecord;
-  assignedDate: string;
-  etaDate: string;
-  status: TaskStatus;
-}
-
-interface ModuleChecklist extends TeamRecord {
-  tasks: ChecklistTask[];
-}
+import { toast } from "sonner";
+import { fmtTime } from "@/lib/logistics/engine";
+import { useSiteModules } from "@/lib/modules/site-modules";
+import { useModulesStore, type ModuleStatus } from "@/store/modules-store";
+import type { ChecklistTaskStatus as TaskStatus } from "@/mock-data/modulesChecklist";
 
 interface TaskStatusMeta {
   label: string;
@@ -100,79 +33,12 @@ interface TaskStatusMeta {
   icon: LucideIcon;
 }
 
-console.log(installationChecklists)
-
-
-
-/* ------------------------------------------------------------------ */
-/*  Checklist generation — same logic as installationChecklists.ts    */
-/* ------------------------------------------------------------------ */
-
-const workersByJobTitle: Partial<Record<JobTitle, UserRecord[]>> = {};
-users.forEach((u) => {
-  if (!workersByJobTitle[u.jobTitle]) workersByJobTitle[u.jobTitle] = [];
-  workersByJobTitle[u.jobTitle]!.push(u);
-});
-
-const addDays = (isoDate: string, days: number): string => {
-  const date = new Date(`${isoDate}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-};
-
-const deriveTaskStatus = (
-  moduleStatus: ModuleStatus,
-  index: number,
-  total: number
-): TaskStatus => {
-  switch (moduleStatus) {
-    case "delivered":
-      return "completed";
-    case "offloaded":
-      return index < total - 2 ? "completed" : "in_progress";
-    case "on_route":
-      if (index < Math.ceil(total / 2)) return "completed";
-      return index < total - 1 ? "in_progress" : "pending";
-    case "delayed":
-      if (index === 0) return "completed";
-      if (index === 1) return "blocked";
-      return "pending";
-    default:
-      return index === 0 ? "completed" : "pending";
-  }
-};
-
-const buildChecklists = (): ModuleChecklist[] => {
-  const rotation: Partial<Record<JobTitle, number>> = {};
-
-  const nextWorker = (jobTitle: JobTitle): UserRecord => {
-    const pool = workersByJobTitle[jobTitle] ?? [];
-    const i = rotation[jobTitle] ?? 0;
-    rotation[jobTitle] = i + 1;
-    return pool[i % pool.length];
-  };
-
-  return teams.map((team): ModuleChecklist => {
-    const templates: TaskTemplate[] = moduleTaskTemplates[team.id] ?? [];
-    const total = templates.length;
-
-    const tasks: ChecklistTask[] = templates.map((t, index) => {
-      const daysBeforeSchedule = (total - index) * 2;
-      const assignedDate = addDays(team.properties.scheduledDate, -daysBeforeSchedule);
-      const etaDate = addDays(assignedDate, 2);
-
-      return {
-        id: `${team.id}-${String(index + 1).padStart(2, "0")}`,
-        description: t.description,
-        assignedTo: nextWorker(t.jobTitle),
-        assignedDate,
-        etaDate,
-        status: deriveTaskStatus(team.properties.status, index, total),
-      };
-    });
-
-    return { ...team, tasks };
-  });
+// Clicking a task's status steps it through this cycle.
+const NEXT_STATUS: Record<TaskStatus, TaskStatus> = {
+  pending: "in_progress",
+  in_progress: "completed",
+  completed: "blocked",
+  blocked: "pending",
 };
 
 /* ------------------------------------------------------------------ */
@@ -218,7 +84,20 @@ const TASK_STATUS_META: Record<TaskStatus, TaskStatusMeta> = {
 /* ------------------------------------------------------------------ */
 
 export default function ModuleInstallationTable(): React.JSX.Element {
-  const checklists = useMemo<ModuleChecklist[]>(() => buildChecklists(), []);
+  const modules = useSiteModules();
+  const setTaskStatus = useModulesStore((s) => s.setTaskStatus);
+  const resetData = useModulesStore((s) => s.reset);
+
+  const cycleTask = (moduleId: string, taskId: string): void => {
+    const module = modules.find((m) => m.id === moduleId);
+    const task = module?.tasks.find((t) => t.id === taskId);
+    if (!module || !task) return;
+    const next = NEXT_STATUS[task.status];
+    const allDone = module.tasks.every((t) => (t.id === taskId ? next : t.status) === "completed");
+    const closes = allDone && module.properties.status === "offloaded";
+    setTaskStatus(moduleId, taskId, next, closes);
+    if (closes) toast.success(`${module.name} marked as delivered`, { description: "Every checklist task is complete." });
+  };
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
 
   const toggleRow = (id: string): void => {
@@ -241,10 +120,17 @@ export default function ModuleInstallationTable(): React.JSX.Element {
             Module installation tracker
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            {checklists.length} modules &middot; click a row to view its installation checklist
+            {modules.length} modules &middot; click a row to view its checklist, click a task status to change it
           </p>
         </div>
         <div className="hidden shrink-0 items-center gap-3 text-xs text-slate-500 sm:flex">
+          <button
+            type="button"
+            onClick={() => { resetData(); toast.info("Module data reset to the starting state"); }}
+            className="rounded border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+          >
+            Reset data
+          </button>
           {(Object.entries(MODULE_STATUS_LABEL) as [ModuleStatus, string][]).map(([key, label]) => (
             <span key={key} className="flex items-center gap-1.5">
               <span className={`h-2 w-2 rounded-full ${MODULE_STATUS_RAIL[key]}`} />
@@ -264,21 +150,22 @@ export default function ModuleInstallationTable(): React.JSX.Element {
               <TableHead className="text-xs font-medium uppercase tracking-wide text-slate-500">Supplier</TableHead>
               <TableHead className="text-xs font-medium uppercase tracking-wide text-slate-500">Transporter</TableHead>
               <TableHead className="text-xs font-medium uppercase tracking-wide text-slate-500">Scheduled</TableHead>
+              <TableHead className="text-xs font-medium uppercase tracking-wide text-slate-500">Site ETA</TableHead>
               <TableHead className="text-xs font-medium uppercase tracking-wide text-slate-500">Status</TableHead>
               <TableHead className="text-xs font-medium uppercase tracking-wide text-slate-500">Checklist</TableHead>
               <TableHead className="text-right text-xs font-medium uppercase tracking-wide text-slate-500">CO&#8322;e (t)</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody >
-            {installationChecklists.map((module) => {
+            {modules.map((m) => {
+              const module = { ...m, moduleId: m.id, moduleName: m.name };
               const isOpen = expanded.has(module.moduleId);
-              const completedCount = module.tasks.filter((t) => t.status === "completed").length;
+              const completedCount = module.tasksDone;
               const total = module.tasks.length;
 
               return (
-                <>
+                <Fragment key={module.moduleId}>
                   <TableRow
-                    key={module.moduleId}
                     onClick={() => toggleRow(module.moduleId)}
                     className="cursor-pointer hover:bg-slate-50"
                   >
@@ -314,6 +201,12 @@ export default function ModuleInstallationTable(): React.JSX.Element {
                     <TableCell className="py-3 font-mono text-sm text-slate-600">
                       {(module.properties.scheduledDate)}
                     </TableCell>
+                    <TableCell className="py-3 text-sm text-slate-600">
+                      <span className="font-mono">{fmtTime(module.etaMin)}</span>
+                      <span className="ml-1.5 text-[11px] text-slate-400">
+                        {module.etaSource === "arrived" ? "arrived" : module.etaSource === "planned" ? "route locked" : `slot ${fmtTime(module.transport.slotStartMin)}`}
+                      </span>
+                    </TableCell>
                     <TableCell className="py-3">
                       <Badge
                         variant="outline"
@@ -327,7 +220,7 @@ export default function ModuleInstallationTable(): React.JSX.Element {
                         <div className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-100">
                           <div
                             className="h-full rounded-full bg-slate-900"
-                            style={{ width: `${(completedCount / total) * 100}%` }}
+                            style={{ width: `${total ? (completedCount / total) * 100 : 0}%` }}
                           />
                         </div>
                         <span className="text-xs text-slate-500">
@@ -345,7 +238,7 @@ export default function ModuleInstallationTable(): React.JSX.Element {
 
                   {isOpen && (
                     <TableRow key={`${module.moduleId}-detail`} className="hover:bg-transparent">
-                      <TableCell colSpan={9} className="bg-slate-50 p-0">
+                      <TableCell colSpan={10} className="bg-slate-50 p-0">
                         <div className="border-t border-slate-200 px-6 py-4">
                           <div className="mb-3 flex items-center justify-between">
                             <p className="text-xs font-medium normal-case tracking-wide text-slate-500">
@@ -393,13 +286,19 @@ export default function ModuleInstallationTable(): React.JSX.Element {
                                        { (task.etaDate)}
                                       </TableCell>
                                       <TableCell className="py-2.5">
-                                        <Badge
-                                          variant="outline"
-                                          className={`gap-1 font-normal ${meta.classes}`}
+                                        <button
+                                          type="button"
+                                          title="Click to change status"
+                                          onClick={() => cycleTask(module.moduleId, task.id)}
                                         >
-                                          <Icon className="h-3 w-3" />
-                                          {meta.label}
-                                        </Badge>
+                                          <Badge
+                                            variant="outline"
+                                            className={`cursor-pointer gap-1 font-normal ${meta.classes}`}
+                                          >
+                                            <Icon className="h-3 w-3" />
+                                            {meta.label}
+                                          </Badge>
+                                        </button>
                                       </TableCell>
                                     </TableRow>
                                   );
@@ -411,7 +310,7 @@ export default function ModuleInstallationTable(): React.JSX.Element {
                       </TableCell>
                     </TableRow>
                   )}
-                </>
+                </Fragment>
               );
             })}
           </TableBody>

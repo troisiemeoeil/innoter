@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { startOfWeek, addDays, eachDayOfInterval, isSameDay } from 'date-fns';
 import { Search, Triangle } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -12,12 +12,13 @@ import { ProjectsCustomize } from './projects-customize';
 import { DateNavigation } from './date-navigation';
 import { TimelineWeekHeader } from './timeline-week-header';
 import { TimelineEmptyPattern } from './timeline-empty-pattern';
+import { selectTimelineProjects, useSiteModules } from '@/lib/modules/site-modules';
 
 export function ProjectsTimeline() {
    const {
       searchQuery,
       setSearchQuery,
-      filteredProjects,
+      priorityFilter,
       currentWeekStart,
       goToNextWeek,
       goToPreviousWeek,
@@ -36,7 +37,35 @@ export function ProjectsTimeline() {
    const today = new Date();
    const todayIndex = currentWeek.findIndex((day) => isSameDay(day, today));
 
-   const projects = filteredProjects();
+   // Projects come from the shared module data: one checklist bar and one
+   // delivery bar per module, so they follow logistics and checklist changes.
+   const modules = useSiteModules();
+   const allProjects = useMemo(() => selectTimelineProjects(modules), [modules]);
+   const projects = useMemo(() => {
+      const q = searchQuery.trim().toLowerCase();
+      return allProjects.filter(
+         (p) =>
+            (!q || p.title.toLowerCase().includes(q)) &&
+            (!priorityFilter || p.priority === priorityFilter)
+      );
+   }, [allProjects, searchQuery, priorityFilter]);
+
+   // Open on the nearest week that has module work, rather than an empty one.
+   const jumped = useRef(false);
+   useEffect(() => {
+      if (jumped.current || allProjects.length === 0) return;
+      jumped.current = true;
+      const weekStart = startOfWeek(currentWeekStart, { weekStartsOn: 1 });
+      const weekEnd = addDays(weekStart, 7);
+      if (allProjects.some((p) => p.startDate < weekEnd && p.endDate >= weekStart)) return;
+      const now = Date.now();
+      const nearest = allProjects
+         .slice()
+         .sort(
+            (a, b) => Math.abs(a.endDate.getTime() - now) - Math.abs(b.endDate.getTime() - now)
+         )[0];
+      goToDate(nearest.endDate);
+   }, [allProjects, currentWeekStart, goToDate]);
    const columnWidth = 162;
    const cardHeight = 108;
    const gapBetweenCards = 30;

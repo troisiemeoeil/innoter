@@ -36,7 +36,7 @@ export default function Timeline() {
 
                     <ResizablePanel defaultSize={200} maxSize={500}>
                         <div className='p-4 '>
-                            <Label>Hourly Project management</Label>
+                            <Label>Site schedule today (offloading, crane, quality check)</Label>
                             <TimelineOverview />
                         </div>
                     </ResizablePanel>
